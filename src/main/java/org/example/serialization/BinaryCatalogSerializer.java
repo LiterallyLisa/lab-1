@@ -27,9 +27,12 @@ import java.util.zip.CRC32;
  *     [1] тип (0 BASE, 1 WARRANTY, 2 DISCONTINUED)
  *     [4] артикул, [4+n] название, [4+n] категория (строки: длина + UTF-8), [8] цена, [4] остаток
  *     WARRANTY: [4] гарантия, мес.      DISCONTINUED: [8] дата как epoch-day
+ *     с версии 2: [8] рейтинг (double)
+ *     с версии 3: [4+n] заметка (строка: длина + UTF-8)
  *   [4]  CRC32 всех предыдущих байтов
  * </pre>
  * Версия стоит в заголовке, поэтому будущую версию можно распознать до разбора тела.
+ * Новые поля версий дописываются в конец записи, поэтому файл версии 1 остался байт-в-байт прежним.
  * Контрольная сумма ловит обрезанные и испорченные файлы.
  */
 public final class BinaryCatalogSerializer implements Serializer<CatalogData> {
@@ -39,8 +42,8 @@ public final class BinaryCatalogSerializer implements Serializer<CatalogData> {
     private static final int HEADER_SIZE = MAGIC.length + 4 + 4;
     private static final int CRC_SIZE = 4;
 
-    /** Минимальный размер записи: тип + артикул + две длины строк + цена + остаток. */
-    private static final int MIN_RECORD_SIZE = 1 + 4 + 4 + 4 + 8 + 4;
+    /** Минимальный размер записи версии 1: тип + артикул + две длины строк + цена + остаток. */
+    private static final int MIN_RECORD_SIZE_V1 = 1 + 4 + 4 + 4 + 8 + 4;
 
     private static final int MAX_STRING_BYTES = 65_535;
 
@@ -75,7 +78,7 @@ public final class BinaryCatalogSerializer implements Serializer<CatalogData> {
             out.writeInt(data.schemaVersion());
             out.writeInt(data.products().size());
             for (ProductRecord r : data.products()) {
-                writeRecord(out, r);
+                writeRecord(out, r, data.schemaVersion());
             }
         } catch (IOException e) {
             throw new SerializationException(ErrorCode.IO_ERROR, "Ошибка формирования данных: " + e.getMessage(), e);
@@ -92,7 +95,7 @@ public final class BinaryCatalogSerializer implements Serializer<CatalogData> {
         AtomicFiles.write(file, full);
     }
 
-    private static void writeRecord(DataOutputStream out, ProductRecord r)
+    private static void writeRecord(DataOutputStream out, ProductRecord r, int version)
             throws IOException, SerializationException {
         switch (r.type()) {
             case ProductRecord.TYPE_WARRANTY -> out.writeByte(CODE_WARRANTY);
@@ -108,6 +111,12 @@ public final class BinaryCatalogSerializer implements Serializer<CatalogData> {
             out.writeInt(r.warrantyMonths());
         } else if (ProductRecord.TYPE_DISCONTINUED.equals(r.type())) {
             out.writeLong(LocalDate.parse(r.discontinuedDate()).toEpochDay());
+        }
+        if (version >= SchemaVersions.RATING_ADDED) {
+            out.writeDouble(r.rating());
+        }
+        if (version >= SchemaVersions.NOTE_ADDED) {
+            writeString(out, r.note(), r.article());
         }
     }
 
@@ -141,11 +150,7 @@ public final class BinaryCatalogSerializer implements Serializer<CatalogData> {
 
         ByteBuffer buf = ByteBuffer.wrap(bytes);
         int version = buf.getInt(MAGIC.length);
-        if (version < CatalogData.MIN_SUPPORTED_VERSION || version > CatalogData.CURRENT_VERSION) {
-            throw new SerializationException(ErrorCode.UNSUPPORTED_VERSION,
-                    "Версия формата " + version + " не поддерживается (поддерживаются версии "
-                            + CatalogData.MIN_SUPPORTED_VERSION + "–" + CatalogData.CURRENT_VERSION + ")");
-        }
+        SchemaVersions.requireSupported(version);      // файл из будущего отвергается до проверки CRC и разбора тела
 
         int crcPos = bytes.length - CRC_SIZE;
         CRC32 crc = new CRC32();
@@ -157,7 +162,7 @@ public final class BinaryCatalogSerializer implements Serializer<CatalogData> {
 
         int count = buf.getInt(MAGIC.length + 4);
         long bodySize = (long) crcPos - HEADER_SIZE;
-        if (count < 0 || (long) count * MIN_RECORD_SIZE > bodySize) {
+        if (count < 0 || (long) count * minRecordSize(version) > bodySize) {
             throw new SerializationException(ErrorCode.CORRUPTED_FILE,
                     "Некорректное число записей: " + count);
         }
@@ -166,7 +171,7 @@ public final class BinaryCatalogSerializer implements Serializer<CatalogData> {
         try (DataInputStream in = new DataInputStream(
                 new ByteArrayInputStream(bytes, HEADER_SIZE, (int) bodySize))) {
             for (int i = 0; i < count; i++) {
-                records.add(readRecord(in, i + 1));
+                records.add(readRecord(in, i + 1, version));
             }
             if (in.available() != 0) {
                 throw new SerializationException(ErrorCode.CORRUPTED_FILE, "После записей остались лишние данные");
@@ -194,7 +199,20 @@ public final class BinaryCatalogSerializer implements Serializer<CatalogData> {
         return true;
     }
 
-    private static ProductRecord readRecord(DataInputStream in, int index)
+    /** Минимальный размер записи в данной версии: с версии 2 + рейтинг, с версии 3 + длина заметки. */
+    private static int minRecordSize(int version) {
+        int size = MIN_RECORD_SIZE_V1;
+        if (version >= SchemaVersions.RATING_ADDED) {
+            size += 8;
+        }
+        if (version >= SchemaVersions.NOTE_ADDED) {
+            size += 4;
+        }
+        return size;
+    }
+
+    /** Читает запись в раскладке данной версии; поля более новых версий остаются null (до миграции). */
+    private static ProductRecord readRecord(DataInputStream in, int index, int version)
             throws IOException, SerializationException {
         byte code = in.readByte();
         int article = in.readInt();
@@ -203,16 +221,27 @@ public final class BinaryCatalogSerializer implements Serializer<CatalogData> {
         double price = in.readDouble();
         int stock = in.readInt();
 
-        return switch (code) {
-            case CODE_BASE -> new ProductRecord(ProductRecord.TYPE_BASE, article, name, category,
-                    price, stock, null, null);
-            case CODE_WARRANTY -> new ProductRecord(ProductRecord.TYPE_WARRANTY, article, name, category,
-                    price, stock, in.readInt(), null);
-            case CODE_DISCONTINUED -> new ProductRecord(ProductRecord.TYPE_DISCONTINUED, article, name, category,
-                    price, stock, null, epochDayToIso(in.readLong(), index));
+        String type;
+        Integer warrantyMonths = null;
+        String discontinuedDate = null;
+        switch (code) {
+            case CODE_BASE -> type = ProductRecord.TYPE_BASE;
+            case CODE_WARRANTY -> {
+                type = ProductRecord.TYPE_WARRANTY;
+                warrantyMonths = in.readInt();
+            }
+            case CODE_DISCONTINUED -> {
+                type = ProductRecord.TYPE_DISCONTINUED;
+                discontinuedDate = epochDayToIso(in.readLong(), index);
+            }
             default -> throw new SerializationException(ErrorCode.BAD_FIELD,
                     "Запись №" + index + ": неизвестный код типа " + code);
-        };
+        }
+
+        Double rating = version >= SchemaVersions.RATING_ADDED ? in.readDouble() : null;
+        String note = version >= SchemaVersions.NOTE_ADDED ? readString(in, index) : null;
+        return new ProductRecord(type, article, name, category, price, stock,
+                warrantyMonths, discontinuedDate, rating, note);
     }
 
     private static String readString(DataInputStream in, int index) throws IOException, SerializationException {

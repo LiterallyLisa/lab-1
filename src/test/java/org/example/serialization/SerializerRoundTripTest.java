@@ -7,6 +7,7 @@ import org.example.structure.BTreeStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
@@ -16,6 +17,7 @@ import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -52,7 +54,8 @@ class SerializerRoundTripTest {
     @MethodSource("org.example.serialization.TestData#serializers")
     void roundTripKeepsQuotesCyrillicAndEmoji(Serializer<CatalogData> serializer) throws Exception {
         CatalogData data = CatalogData.current(List.of(
-                new ProductRecord("BASE", 5, "Кресло \"Босс\" \\ 日本 😀", "Мебель; \"офис\"", 1.5, 3, null, null)));
+                new ProductRecord("BASE", 5, "Кресло \"Босс\" \\ 日本 😀", "Мебель; \"офис\"", 1.5, 3, null, null,
+                        2.5, "Заметка с \"кавычками\" и 😀")));
         Path file = dir.resolve("text." + serializer.extension());
 
         serializer.save(data, file);
@@ -74,18 +77,24 @@ class SerializerRoundTripTest {
         }
     }
 
-    @Test
-    void jsonFixtureLoadsToExpectedCatalog() throws Exception {
-        CatalogData loaded = new JsonCatalogSerializer().load(TestData.fixture("catalog-v1.json"));
-
-        assertEquals(TestData.sample(), loaded);
+    /** Каждая фикстура читается в версии файла и равна эталону этой версии (старые файлы не ломаются). */
+    static Stream<Arguments> fixtures() {
+        return Stream.of(
+                Arguments.of(new JsonCatalogSerializer(), "catalog-v1.json", TestData.sampleV1()),
+                Arguments.of(new JsonCatalogSerializer(), "catalog-v2.json", TestData.sampleV2()),
+                Arguments.of(new JsonCatalogSerializer(), "catalog-v3.json", TestData.sample()),
+                Arguments.of(new BinaryCatalogSerializer(), "catalog-v1.bin", TestData.sampleV1()),
+                Arguments.of(new BinaryCatalogSerializer(), "catalog-v2.bin", TestData.sampleV2()),
+                Arguments.of(new BinaryCatalogSerializer(), "catalog-v3.bin", TestData.sample()));
     }
 
-    @Test
-    void binaryFixtureLoadsToExpectedCatalog() throws Exception {
-        CatalogData loaded = new BinaryCatalogSerializer().load(TestData.fixture("catalog-v1.bin"));
+    @ParameterizedTest
+    @MethodSource("fixtures")
+    void fixtureLoadsToExpectedCatalogOfItsOwnVersion(Serializer<CatalogData> serializer, String fixture,
+                                                      CatalogData expected) throws Exception {
+        CatalogData loaded = serializer.load(TestData.fixture(fixture));
 
-        assertEquals(TestData.sample(), loaded);
+        assertEquals(expected, loaded);
     }
 
     @Test
@@ -136,7 +145,7 @@ class SerializerRoundTripTest {
         // дерево -> товары -> файл -> товары -> новое дерево
         BTreeStore<Integer, Product> source = new BTreeStore<>(Product::getArticle);
         source.add(new Product(30, "Стол", "Мебель", 100.5, 4));
-        source.add(new WarrantyProduct(10, "Телефон", "Электроника", 999.0, 7, 12));
+        source.add(new WarrantyProduct(10, "Телефон", "Электроника", 999.0, 7, 12, 4.2, "Лучший в линейке"));
         source.add(new DiscontinuedProduct(20, "Факс", "Оргтехника", 50.0, 0, LocalDate.of(2023, 12, 15)));
         for (int i = 100; i < 140; i++) {
             source.add(new Product(i, "Товар " + i, "Разное", i, i % 5));
@@ -155,6 +164,7 @@ class SerializerRoundTripTest {
             assertEquals(new DiscontinuedProduct(20, "Факс", "Оргтехника", 50.0, 0, LocalDate.of(2023, 12, 15)),
                     result.tree().findByKey(20));
             assertInstanceOf(WarrantyProduct.class, result.tree().findByKey(10));
+            assertEquals(source.findByKey(10), result.tree().findByKey(10), "рейтинг и заметка сохраняются");
             assertNull(result.tree().validateStructure(), "структура дерева после загрузки должна быть корректной");
         }
     }
@@ -162,9 +172,9 @@ class SerializerRoundTripTest {
     @Test
     void duplicateArticlesAreSkippedAndReported() {
         CatalogData data = CatalogData.current(List.of(
-                new ProductRecord("BASE", 7, "Первый", "Мебель", 1.0, 1, null, null),
-                new ProductRecord("BASE", 7, "Второй", "Мебель", 2.0, 2, null, null),
-                new ProductRecord("BASE", 8, "Третий", "Мебель", 3.0, 3, null, null)));
+                TestData.v3Record("BASE", 7, "Первый", "Мебель", 1.0, 1, null, null),
+                TestData.v3Record("BASE", 7, "Второй", "Мебель", 2.0, 2, null, null),
+                TestData.v3Record("BASE", 8, "Третий", "Мебель", 3.0, 3, null, null)));
 
         CatalogImporter.Result result = CatalogImporter.buildTree(data);
 

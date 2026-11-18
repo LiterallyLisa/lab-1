@@ -13,6 +13,8 @@ import java.nio.file.Path;
  * JSON-формат на Jackson. Версия хранится в поле schema_version.
  * Загрузка в два шага: сначала читается дерево JSON и проверяется версия (файл из будущего
  * отвергается до разбора полей), и только потом дерево превращается в CatalogData.
+ * Поля новых версий (rating, note) в файлах старых версий отсутствуют; загрузка возвращает данные
+ * в версии файла, а повышение до текущей версии делает {@code Migrations}.
  */
 public final class JsonCatalogSerializer implements Serializer<CatalogData> {
 
@@ -92,12 +94,15 @@ public final class JsonCatalogSerializer implements Serializer<CatalogData> {
             throw new SerializationException(ErrorCode.BAD_FORMAT,
                     "Нет числового поля " + FIELD_VERSION + ": версия файла неизвестна");
         }
-        int version = versionNode.intValue();
-        if (version < CatalogData.MIN_SUPPORTED_VERSION || version > CatalogData.CURRENT_VERSION) {
-            throw new SerializationException(ErrorCode.UNSUPPORTED_VERSION,
-                    "Версия формата " + version + " не поддерживается (поддерживаются версии "
-                            + CatalogData.MIN_SUPPORTED_VERSION + "–" + CatalogData.CURRENT_VERSION + ")");
+        if (!versionNode.canConvertToInt()) {
+            // огромное число нельзя молча обрезать до int: оно могло бы «превратиться» в допустимую версию
+            ErrorCode code = versionNode.bigIntegerValue().signum() < 0
+                    ? ErrorCode.UNSUPPORTED_VERSION : ErrorCode.VERSION_TOO_NEW;
+            throw new SerializationException(code,
+                    "Версия формата " + versionNode.asText() + " выходит за допустимые пределы");
         }
+        int version = versionNode.intValue();
+        SchemaVersions.requireSupported(version);      // файл из будущего отвергается до разбора полей
 
         JsonNode products = root.get(FIELD_PRODUCTS);
         if (products == null || !products.isArray()) {

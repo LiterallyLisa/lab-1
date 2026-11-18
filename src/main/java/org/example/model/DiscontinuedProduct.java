@@ -14,6 +14,13 @@ public class DiscontinuedProduct extends Product {
         this.discontinuedDate = discontinuedDate;
     }
 
+    public DiscontinuedProduct(int article, String name, String category,
+                               double price, int stock, LocalDate discontinuedDate,
+                               double rating, String note) {
+        super(article, name, category, price, stock, rating, note);
+        this.discontinuedDate = discontinuedDate;
+    }
+
     public LocalDate getDiscontinuedDate() {
         return discontinuedDate;
     }
@@ -42,6 +49,8 @@ public class DiscontinuedProduct extends Product {
                 ", price=" + getPrice() +
                 ", stock=" + getStock() +
                 ", discontinuedDate=" + discontinuedDate +
+                ", rating=" + getRating() +
+                ", note='" + getNote() + '\'' +
                 '}';
     }
 }

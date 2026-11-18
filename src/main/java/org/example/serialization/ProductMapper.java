@@ -19,25 +19,31 @@ public final class ProductMapper {
             LocalDate date = dp.getDiscontinuedDate();
             return new ProductRecord(ProductRecord.TYPE_DISCONTINUED, dp.getArticle(), dp.getName(),
                     dp.getCategory(), dp.getPrice(), dp.getStock(), null,
-                    date == null ? null : date.toString());
+                    date == null ? null : date.toString(), dp.getRating(), dp.getNote());
         }
         if (p instanceof WarrantyProduct wp) {
             return new ProductRecord(ProductRecord.TYPE_WARRANTY, wp.getArticle(), wp.getName(),
-                    wp.getCategory(), wp.getPrice(), wp.getStock(), wp.getWarrantyMonths(), null);
+                    wp.getCategory(), wp.getPrice(), wp.getStock(), wp.getWarrantyMonths(), null,
+                    wp.getRating(), wp.getNote());
         }
         return new ProductRecord(ProductRecord.TYPE_BASE, p.getArticle(), p.getName(),
-                p.getCategory(), p.getPrice(), p.getStock(), null, null);
+                p.getCategory(), p.getPrice(), p.getStock(), null, null, p.getRating(), p.getNote());
     }
 
-    /** Запись должна быть уже проверена CatalogValidator. */
+    /**
+     * Запись должна быть уже проверена CatalogValidator. Если запись старой версии ещё не мигрировали
+     * (rating/note == null), недостающие поля получают те же значения по умолчанию, что и при миграции.
+     */
     public static Product toProduct(ProductRecord r) {
+        double rating = r.rating() == null ? Product.DEFAULT_RATING : r.rating();
+        String note = r.note() == null ? Product.DEFAULT_NOTE : r.note();
         return switch (r.type()) {
             case ProductRecord.TYPE_WARRANTY -> new WarrantyProduct(r.article(), r.name(), r.category(),
-                    r.price(), r.stock(), r.warrantyMonths());
+                    r.price(), r.stock(), r.warrantyMonths(), rating, note);
             case ProductRecord.TYPE_DISCONTINUED -> new DiscontinuedProduct(r.article(), r.name(), r.category(),
-                    r.price(), r.stock(), LocalDate.parse(r.discontinuedDate()));
+                    r.price(), r.stock(), LocalDate.parse(r.discontinuedDate()), rating, note);
             case ProductRecord.TYPE_BASE -> new Product(r.article(), r.name(), r.category(),
-                    r.price(), r.stock());
+                    r.price(), r.stock(), rating, note);
             default -> throw new IllegalArgumentException("Неизвестный тип: " + r.type());
         };
     }

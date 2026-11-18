@@ -26,6 +26,8 @@ public class ProductDialog {
     private final TextField priceField = new TextField();
     private final TextField stockField = new TextField();
     private final TextField warrantyField = new TextField();
+    private final TextField ratingField = new TextField();     // поле версии 2
+    private final TextField noteField = new TextField();       // поле версии 3
 
     private Product result; // сюда сохраняем результат при OK
 
@@ -54,6 +56,10 @@ public class ProductDialog {
         grid.add(stockField, 1, row++);
         grid.add(new Label("Срок гарантии (мес.):"), 0, row);
         grid.add(warrantyField, 1, row++);
+        grid.add(new Label("Рейтинг (0–5):"), 0, row);
+        grid.add(ratingField, 1, row++);
+        grid.add(new Label("Заметка:"), 0, row);
+        grid.add(noteField, 1, row++);
 
         //Кнопки
         Button okBtn = new Button("OK");
@@ -68,7 +74,11 @@ public class ProductDialog {
         root.setCenter(grid);
         root.setBottom(buttons);
 
-        dialog.setScene(new javafx.scene.Scene(root, 380, 320));
+        // значения по умолчанию — те же, что получают записи старых файлов при миграции
+        ratingField.setText(String.valueOf(Product.DEFAULT_RATING));
+        noteField.setText(Product.DEFAULT_NOTE);
+
+        dialog.setScene(new javafx.scene.Scene(root, 400, 400));
 
         //Если редактируем, заполняем поля
         if (existing instanceof WarrantyProduct wp) {
@@ -78,6 +88,8 @@ public class ProductDialog {
             priceField.setText(String.valueOf(wp.getPrice()));
             stockField.setText(String.valueOf(wp.getStock()));
             warrantyField.setText(String.valueOf(wp.getWarrantyMonths()));
+            ratingField.setText(String.valueOf(wp.getRating()));
+            noteField.setText(wp.getNote());
         }
     }
 
@@ -96,8 +108,11 @@ public class ProductDialog {
             double price = Double.parseDouble(priceField.getText().trim());
             int stock = Integer.parseInt(stockField.getText().trim());
             int warranty = Integer.parseInt(warrantyField.getText().trim());
+            double rating = Double.parseDouble(ratingField.getText().trim());
+            String note = noteField.getText().strip();
 
-            WarrantyProduct product = new WarrantyProduct(article, name, category, price, stock, warranty);
+            WarrantyProduct product = new WarrantyProduct(article, name, category, price, stock, warranty,
+                    rating, note);
 
             List<String> errors = product.validate();
             if (!errors.isEmpty()) {
@@ -108,7 +123,7 @@ public class ProductDialog {
             result = product;
             dialog.close();
         } catch (NumberFormatException ex) {
-            showError("Неверный формат числа. Проверьте поля «Артикул», «Цена», «Остаток», «Гарантия».\n\n" +
+            showError("Неверный формат числа. Проверьте поля «Артикул», «Цена», «Остаток», «Гарантия», «Рейтинг».\n\n" +
                     "Сообщение: " + ex.getMessage());
         }
     }

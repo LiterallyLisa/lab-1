@@ -19,12 +19,17 @@ import org.example.async.ExportTask;
 import org.example.async.GenerateTask;
 import org.example.async.ImportTask;
 import org.example.async.LoadTask;
+import org.example.async.ReadCatalogTask;
 import org.example.io.CsvLoader;
+import org.example.migration.LossReport;
+import org.example.migration.Migrations;
 import org.example.model.DiscontinuedProduct;
 import org.example.model.Editable;
 import org.example.model.Product;
 import org.example.model.WarrantyProduct;
 import org.example.serialization.CatalogData;
+import org.example.serialization.ProductMapper;
+import org.example.serialization.SchemaVersions;
 import org.example.serialization.SerializationException;
 import org.example.serialization.Serializer;
 import org.example.serialization.Serializers;
@@ -138,8 +143,16 @@ public class MainView {
         });
         discontinuedCol.setPrefWidth(130);
 
+        TableColumn<Product, Double> ratingCol = new TableColumn<>("Рейтинг");       // поле версии 2
+        ratingCol.setCellValueFactory(new PropertyValueFactory<>("rating"));
+        ratingCol.setPrefWidth(80);
+
+        TableColumn<Product, String> noteCol = new TableColumn<>("Заметка");         // поле версии 3
+        noteCol.setCellValueFactory(new PropertyValueFactory<>("note"));
+        noteCol.setPrefWidth(200);
+
         table.getColumns().addAll(typeCol, articleCol, nameCol, categoryCol,
-                priceCol, stockCol, warrantyCol, discontinuedCol);
+                priceCol, stockCol, warrantyCol, discontinuedCol, ratingCol, noteCol);
 
         table.setPlaceholder(new Label("Нет данных. Нажмите «Загрузить пример» или «Сгенерировать N»."));
 
@@ -210,7 +223,7 @@ public class MainView {
         root.setCenter(table);
         root.setBottom(new VBox(buttons, statusLabel));
 
-        Scene scene = new Scene(root, 1300, 650);
+        Scene scene = new Scene(root, 1500, 650);
         stage.setTitle("Каталог магазина (B-дерево)");
         stage.setScene(scene);
 
@@ -563,9 +576,27 @@ public class MainView {
     // ============================================================
 
     private void onExport() {
+        // Снимок делаем в GUI-потоке, запись на диск — в фоне
+        List<Product> snapshot = new ArrayList<>(tree.size());
+        tree.forEach(snapshot::add);
+
+        // 1. В какой версии формата сохранять (по умолчанию — текущая)
+        Integer version = askExportVersion();
+        if (version == null) return;
+
+        // 2. Сохранение в более старую версию отбрасывает новые поля — предупреждаем заранее
+        if (version < CatalogData.CURRENT_VERSION) {
+            LossReport report = Migrations.lossReport(ProductMapper.toCatalog(snapshot), version);
+            if (!confirmDowngrade(version, report)) {
+                setStatus("Экспорт отменён, файл не создан");
+                return;
+            }
+        }
+
+        // 3. Куда сохранять
         FileChooser fc = new FileChooser();
-        fc.setTitle("Экспорт каталога");
-        fc.setInitialFileName("catalog");
+        fc.setTitle("Экспорт каталога (версия " + version + ")");
+        fc.setInitialFileName("catalog_v" + version);
         for (Serializer<CatalogData> s : Serializers.all()) {
             fc.getExtensionFilters().add(
                     new FileChooser.ExtensionFilter(s.description(), "*." + s.extension()));
@@ -583,13 +614,61 @@ public class MainView {
             target = target.resolveSibling(file.getName() + "." + serializer.extension());
         }
 
-        // Снимок делаем в GUI-потоке, запись на диск — в фоне
-        List<Product> snapshot = new ArrayList<>(tree.size());
-        tree.forEach(snapshot::add);
-
         Path finalTarget = target;
-        runTask(new ExportTask(snapshot, serializer, target), "Экспорт: " + target.getFileName(), false,
-                saved -> setStatus("Экспортировано в " + finalTarget.getFileName() + ": " + saved + " товаров"));
+        int exportedVersion = version;
+        runTask(new ExportTask(snapshot, serializer, target, exportedVersion),
+                "Экспорт: " + target.getFileName(), false,
+                saved -> setStatus("Экспортировано в " + finalTarget.getFileName()
+                        + " (версия формата " + exportedVersion + "): " + saved + " товаров"));
+    }
+
+    /** Вариант в списке выбора версии: показывает описание версии, хранит её номер. */
+    private record VersionChoice(int version, String label) {
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
+    /** Диалог выбора версии формата для экспорта; null, если пользователь отказался. */
+    private Integer askExportVersion() {
+        List<VersionChoice> choices = new ArrayList<>();
+        for (int v = CatalogData.CURRENT_VERSION; v >= CatalogData.MIN_SUPPORTED_VERSION; v--) {
+            String label = SchemaVersions.describe(v) + (v == CatalogData.CURRENT_VERSION ? " (текущая)" : "");
+            choices.add(new VersionChoice(v, label));
+        }
+        ChoiceDialog<VersionChoice> dialog = new ChoiceDialog<>(choices.get(0), choices);
+        dialog.initOwner(stage);
+        dialog.setTitle("Версия формата");
+        dialog.setHeaderText("В какой версии формата сохранить файл?");
+        dialog.setContentText("Версия:");
+        return dialog.showAndWait().map(VersionChoice::version).orElse(null);
+    }
+
+    /** Предупреждение о потере данных при сохранении в старую версию. true — пользователь согласен. */
+    private boolean confirmDowngrade(int targetVersion, LossReport report) {
+        StringBuilder text = new StringBuilder("Файл будет сохранён в версии " + targetVersion
+                + ". Эта версия не хранит поля, добавленные позже, поэтому они будут потеряны:\n\n");
+        for (LossReport.FieldLoss loss : report.lostFields()) {
+            text.append("  • ").append(loss.fieldTitle())
+                    .append(" (появилось в v").append(loss.addedInVersion()).append("): ");
+            if (loss.recordsWithData() == 0) {
+                text.append("значения не заданы, ничего не теряется");
+            } else {
+                text.append("значение задано у ").append(loss.recordsWithData())
+                        .append(" из ").append(loss.totalRecords()).append(" товаров");
+            }
+            text.append('\n');
+        }
+        text.append("\nСтарые версии приложения откроют такой файл, но этих данных в нём уже не будет. Продолжить?");
+
+        Alert alert = new Alert(Alert.AlertType.WARNING, text.toString(), ButtonType.OK, ButtonType.CANCEL);
+        alert.initOwner(stage);
+        alert.setTitle("Потеря данных при сохранении");
+        alert.setHeaderText("Сохранение в более старую версию формата");
+        alert.getDialogPane().setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);   // длинный текст не обрезается
+        Optional<ButtonType> answer = alert.showAndWait();
+        return answer.isPresent() && answer.get() == ButtonType.OK;
     }
 
     private void onImport() {
@@ -611,9 +690,42 @@ public class MainView {
                             + "». Поддерживаются файлы .json и .bin.");
             return;
         }
+        // Стадия 1: прочитать и проверить файл (данные остаются в версии файла)
+        String fileName = file.getName();
+        runTask(new ReadCatalogTask(file.toPath(), serializer), "Чтение: " + fileName, false,
+                data -> onFileRead(data, fileName));
+    }
+
+    /** Стадия 2: старый файл — спросить про миграцию; затем миграция и построение дерева в фоне. */
+    private void onFileRead(CatalogData data, String fileName) {
+        if (data.needsMigration() && !confirmMigration(data.schemaVersion(), fileName)) {
+            setStatus("Импорт отменён: файл версии " + data.schemaVersion() + " не мигрирован, данные не изменены");
+            return;
+        }
         // После успеха: дерево подменяется, таблица и окно визуализации обновляются (applyLoadResult)
-        runTask(new ImportTask(file.toPath(), serializer), "Импорт: " + file.getName(), true,
-                result -> applyLoadResult(result, file.getName()));
+        runTask(new ImportTask(data), "Импорт: " + fileName, true,
+                result -> applyLoadResult(result, fileName));
+    }
+
+    /** Диалог «Файл версии N. Мигрировать до M?». true — пользователь согласен мигрировать. */
+    private boolean confirmMigration(int fileVersion, String fileName) {
+        StringBuilder text = new StringBuilder("Файл «" + fileName + "» создан в старой версии формата.\n\n"
+                + "Цепочка миграции: " + Migrations.describePath(fileVersion, CatalogData.CURRENT_VERSION)
+                + "\nЧто будет добавлено:\n");
+        for (int v = fileVersion + 1; v <= CatalogData.CURRENT_VERSION; v++) {
+            text.append("  • ").append(SchemaVersions.describe(v)).append('\n');
+        }
+        text.append("\nИсходный файл не изменяется. Если отказаться, импорт будет отменён.");
+
+        ButtonType migrate = new ButtonType("Мигрировать", ButtonBar.ButtonData.OK_DONE);
+        ButtonType cancel = new ButtonType("Отмена", ButtonBar.ButtonData.CANCEL_CLOSE);
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION, text.toString(), migrate, cancel);
+        alert.initOwner(stage);
+        alert.setTitle("Файл старой версии");
+        alert.setHeaderText("Файл версии " + fileVersion + ". Мигрировать до " + CatalogData.CURRENT_VERSION + "?");
+        alert.getDialogPane().setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);   // длинный текст не обрезается
+        Optional<ButtonType> answer = alert.showAndWait();
+        return answer.isPresent() && answer.get() == migrate;
     }
 
     /** Ошибки формата показываем с понятным заголовком по коду, остальные — как раньше. */
@@ -625,7 +737,9 @@ public class MainView {
                 case BAD_FORMAT -> "Неверный формат файла";
                 case CORRUPTED_FILE -> "Файл повреждён";
                 case UNSUPPORTED_VERSION -> "Неподдерживаемая версия файла";
+                case VERSION_TOO_NEW -> "Файл из более новой версии приложения";
                 case BAD_FIELD -> "Недопустимые данные в файле";
+                case MIGRATION_FAILED -> "Ошибка миграции";
             };
             showError(title, se.getMessage());
             setStatus("Ошибка [" + se.getErrorCode() + "]: данные не изменены");

@@ -1,27 +1,33 @@
 package org.example.serialization;
 
+import org.example.model.Product;
 import org.example.serialization.SerializationException.ErrorCode;
 
 import java.time.DateTimeException;
 import java.time.LocalDate;
 
+/**
+ * Проверка данных каталога. Проверка зависит от версии: поля, которых в версии ещё нет,
+ * обязаны быть пустыми (иначе файл противоречит собственной версии), а поля, которые уже есть, — заполнены.
+ */
 public final class CatalogValidator {
 
     private CatalogValidator() {
     }
 
     public static void validate(CatalogData data) throws SerializationException {
+        SchemaVersions.requireSupported(data.schemaVersion());
         int index = 0;
         for (ProductRecord r : data.products()) {
             index++;
             if (r == null) {
                 throw bad(index, null, "пустая запись");
             }
-            validateRecord(r, index);
+            validateRecord(r, index, data.schemaVersion());
         }
     }
 
-    private static void validateRecord(ProductRecord r, int index) throws SerializationException {
+    private static void validateRecord(ProductRecord r, int index, int version) throws SerializationException {
         Integer article = r.article();
         if (article == null || article <= 0) {
             throw bad(index, article, "артикул должен быть положительным числом");
@@ -59,6 +65,47 @@ public final class CatalogValidator {
                 }
             }
             default -> throw bad(index, article, "неизвестный тип товара «" + r.type() + "»");
+        }
+        validateRating(r, index, article, version);
+        validateNote(r, index, article, version);
+    }
+
+    /** Рейтинг: с версии 2 обязателен и лежит в [0; 5]; в версии 1 поля быть не должно. */
+    private static void validateRating(ProductRecord r, int index, int article, int version)
+            throws SerializationException {
+        Double rating = r.rating();
+        if (version < SchemaVersions.RATING_ADDED) {
+            if (rating != null) {
+                throw bad(index, article, "поле «рейтинг» появилось в версии " + SchemaVersions.RATING_ADDED
+                        + ", в данных версии " + version + " его быть не должно");
+            }
+            return;
+        }
+        if (rating == null) {
+            throw bad(index, article, "не указан рейтинг");
+        }
+        if (rating.isNaN() || rating.isInfinite() || rating < Product.MIN_RATING || rating > Product.MAX_RATING) {
+            throw bad(index, article, "рейтинг должен быть числом от " + Product.MIN_RATING
+                    + " до " + Product.MAX_RATING + " (в данных: " + rating + ")");
+        }
+    }
+
+    /** Заметка: с версии 3 обязательна (может быть пустой) и не длиннее лимита; раньше поля быть не должно. */
+    private static void validateNote(ProductRecord r, int index, int article, int version)
+            throws SerializationException {
+        String note = r.note();
+        if (version < SchemaVersions.NOTE_ADDED) {
+            if (note != null) {
+                throw bad(index, article, "поле «заметка» появилось в версии " + SchemaVersions.NOTE_ADDED
+                        + ", в данных версии " + version + " его быть не должно");
+            }
+            return;
+        }
+        if (note == null) {
+            throw bad(index, article, "не указана заметка (допускается пустая строка)");
+        }
+        if (note.length() > Product.MAX_NOTE_LENGTH) {
+            throw bad(index, article, "заметка длиннее " + Product.MAX_NOTE_LENGTH + " символов");
         }
     }
 

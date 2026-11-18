@@ -1,5 +1,6 @@
 package org.example.serialization;
 
+import org.example.model.Product;
 import org.example.serialization.SerializationException.ErrorCode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -63,7 +64,7 @@ class SerializerNegativeTest {
     @MethodSource("org.example.serialization.TestData#serializers")
     void savingInvalidDataIsRefusedAndWritesNothing(Serializer<CatalogData> serializer) {
         CatalogData bad = CatalogData.current(List.of(
-                new ProductRecord("BASE", 1, "Стол", "Мебель", -10.0, 1, null, null)));
+                TestData.v3Record("BASE", 1, "Стол", "Мебель", -10.0, 1, null, null)));
         Path file = dir.resolve("bad." + serializer.extension());
 
         SerializationException e = assertThrows(SerializationException.class, () -> serializer.save(bad, file));
@@ -76,15 +77,21 @@ class SerializerNegativeTest {
     @MethodSource("org.example.serialization.TestData#serializers")
     void invalidFieldsAreRefusedOnSave(Serializer<CatalogData> serializer) {
         List<CatalogData> invalid = List.of(
-                one(new ProductRecord("BASE", 0, "Стол", "Мебель", 1.0, 1, null, null)),          // артикул
-                one(new ProductRecord("BASE", 1, " ", "Мебель", 1.0, 1, null, null)),             // название
-                one(new ProductRecord("BASE", 1, "Стол", "", 1.0, 1, null, null)),                // категория
-                one(new ProductRecord("BASE", 1, "Стол", "Мебель", Double.NaN, 1, null, null)),   // цена NaN
-                one(new ProductRecord("BASE", 1, "Стол", "Мебель", 1.0, -1, null, null)),         // остаток
-                one(new ProductRecord("WARRANTY", 1, "Стол", "Мебель", 1.0, 1, -3, null)),        // гарантия
-                one(new ProductRecord("WARRANTY", 1, "Стол", "Мебель", 1.0, 1, null, null)),      // нет гарантии
-                one(new ProductRecord("DISCONTINUED", 1, "Стол", "Мебель", 1.0, 1, null, "вчера")),
-                one(new ProductRecord("GADGET", 1, "Стол", "Мебель", 1.0, 1, null, null)));
+                one(TestData.v3Record("BASE", 0, "Стол", "Мебель", 1.0, 1, null, null)),          // артикул
+                one(TestData.v3Record("BASE", 1, " ", "Мебель", 1.0, 1, null, null)),             // название
+                one(TestData.v3Record("BASE", 1, "Стол", "", 1.0, 1, null, null)),                // категория
+                one(TestData.v3Record("BASE", 1, "Стол", "Мебель", Double.NaN, 1, null, null)),   // цена NaN
+                one(TestData.v3Record("BASE", 1, "Стол", "Мебель", 1.0, -1, null, null)),         // остаток
+                one(TestData.v3Record("WARRANTY", 1, "Стол", "Мебель", 1.0, 1, -3, null)),        // гарантия
+                one(TestData.v3Record("WARRANTY", 1, "Стол", "Мебель", 1.0, 1, null, null)),      // нет гарантии
+                one(TestData.v3Record("DISCONTINUED", 1, "Стол", "Мебель", 1.0, 1, null, "вчера")),
+                one(TestData.v3Record("GADGET", 1, "Стол", "Мебель", 1.0, 1, null, null)),
+                one(withRating(5.5)),                                                              // рейтинг выше 5
+                one(withRating(-0.1)),                                                             // рейтинг ниже 0
+                one(withRating(Double.NaN)),                                                       // рейтинг NaN
+                one(withRating(null)),                                                             // в v3 рейтинг обязателен
+                one(withNote(null)),                                                               // в v3 заметка обязательна
+                one(withNote("я".repeat(Product.MAX_NOTE_LENGTH + 1))));                           // слишком длинная заметка
         for (CatalogData data : invalid) {
             Path file = dir.resolve("v" + invalid.indexOf(data) + "." + serializer.extension());
             SerializationException e = assertThrows(SerializationException.class,
@@ -97,6 +104,29 @@ class SerializerNegativeTest {
         return CatalogData.current(List.of(r));
     }
 
+    private static ProductRecord withRating(Double rating) {
+        ProductRecord ok = TestData.v3Record("BASE", 1, "Стол", "Мебель", 1.0, 1, null, null);
+        return new ProductRecord(ok.type(), ok.article(), ok.name(), ok.category(), ok.price(), ok.stock(),
+                null, null, rating, ok.note());
+    }
+
+    private static ProductRecord withNote(String note) {
+        ProductRecord ok = TestData.v3Record("BASE", 1, "Стол", "Мебель", 1.0, 1, null, null);
+        return new ProductRecord(ok.type(), ok.article(), ok.name(), ok.category(), ok.price(), ok.stock(),
+                null, null, ok.rating(), note);
+    }
+
+    @ParameterizedTest
+    @MethodSource("org.example.serialization.TestData#serializers")
+    void controlRecordUsedByInvalidCasesIsValid(Serializer<CatalogData> serializer) throws Exception {
+        // без этой проверки тесты выше могли бы падать по посторонней причине
+        Path file = dir.resolve("control." + serializer.extension());
+
+        serializer.save(one(TestData.v3Record("BASE", 1, "Стол", "Мебель", 1.0, 1, null, null)), file);
+
+        assertEquals(1, serializer.load(file).products().size());
+    }
+
     // ------------------------------------------------------------ JSON
 
     @ParameterizedTest
@@ -104,11 +134,15 @@ class SerializerNegativeTest {
             "broken.json,BAD_FORMAT",            // обрезанный JSON
             "not-an-object.json,BAD_FORMAT",     // массив вместо объекта
             "missing-version.json,BAD_FORMAT",   // нет schema_version
-            "catalog-v99.json,UNSUPPORTED_VERSION",
+            "catalog-v99.json,VERSION_TOO_NEW",   // файл из будущего
             "negative-price.json,BAD_FIELD",
             "wrong-type.json,BAD_FIELD",         // "stock": "много"
             "unknown-type.json,BAD_FIELD",
-            "blank-name.json,BAD_FIELD"
+            "blank-name.json,BAD_FIELD",
+            "v1-with-rating.json,BAD_FIELD",         // поле из версии 2 в файле версии 1
+            "v2-rating-out-of-range.json,BAD_FIELD", // рейтинг 7.5 при допустимых 0–5
+            "v2-missing-rating.json,BAD_FIELD",      // в версии 2 рейтинг обязателен
+            "v3-missing-note.json,BAD_FIELD"         // в версии 3 заметка обязательна
     })
     void brokenJsonFixturesGiveExpectedCode(String fixture, ErrorCode expected) {
         assertEquals(expected, loadError(JSON, TestData.fixture(fixture)));
@@ -131,6 +165,21 @@ class SerializerNegativeTest {
                 StandardCharsets.UTF_8);
 
         assertEquals(ErrorCode.BAD_FIELD, loadError(JSON, file));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "99999999999,VERSION_TOO_NEW",   // огромная версия
+            "4294967297,VERSION_TOO_NEW",    // 2^32 + 1: при обрезании до int превратилась бы в допустимую «1»
+            "-99999999999,UNSUPPORTED_VERSION",
+            "0,UNSUPPORTED_VERSION",
+            "-1,UNSUPPORTED_VERSION"
+    })
+    void jsonWithOutOfRangeVersionIsRejected(String version, ErrorCode expected) throws IOException {
+        Path file = dir.resolve("ver.json");
+        Files.writeString(file, "{\"schema_version\": " + version + ", \"products\": []}", StandardCharsets.UTF_8);
+
+        assertEquals(expected, loadError(JSON, file));
     }
 
     @Test
@@ -209,13 +258,23 @@ class SerializerNegativeTest {
     }
 
     @Test
-    void futureBinaryVersionIsUnsupportedEvenWithBadChecksum() throws Exception {
+    void futureBinaryVersionIsRejectedEvenWithBadChecksum() throws Exception {
         byte[] bytes = Files.readAllBytes(savedBinary());
         bytes[7] = 99;                       // версия 99; CRC намеренно не пересчитан
         Path file = dir.resolve("future.bin");
         Files.write(file, bytes);
 
-        assertEquals(ErrorCode.UNSUPPORTED_VERSION, loadError(BIN, file));
+        assertEquals(ErrorCode.VERSION_TOO_NEW, loadError(BIN, file));
+    }
+
+    @Test
+    void nextVersionAfterCurrentIsTooNew() throws Exception {
+        byte[] bytes = Files.readAllBytes(savedBinary());
+        bytes[7] = (byte) (CatalogData.CURRENT_VERSION + 1);
+        Path file = dir.resolve("next.bin");
+        Files.write(file, bytes);
+
+        assertEquals(ErrorCode.VERSION_TOO_NEW, loadError(BIN, file));
     }
 
     @Test
