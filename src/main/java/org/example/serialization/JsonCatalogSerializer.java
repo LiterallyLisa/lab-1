@@ -9,13 +9,6 @@ import org.example.serialization.SerializationException.ErrorCode;
 import java.io.IOException;
 import java.nio.file.Path;
 
-/**
- * JSON-формат на Jackson. Версия хранится в поле schema_version.
- * Загрузка в два шага: сначала читается дерево JSON и проверяется версия (файл из будущего
- * отвергается до разбора полей), и только потом дерево превращается в CatalogData.
- * Поля новых версий (rating, note) в файлах старых версий отсутствуют; загрузка возвращает данные
- * в версии файла, а повышение до текущей версии делает {@code Migrations}.
- */
 public final class JsonCatalogSerializer implements Serializer<CatalogData> {
 
     private static final String FIELD_VERSION = "schema_version";
@@ -26,12 +19,10 @@ public final class JsonCatalogSerializer implements Serializer<CatalogData> {
 
     private final boolean pretty;
 
-    /** Формат с отступами — читается глазами. */
     public JsonCatalogSerializer() {
         this(true);
     }
 
-    /** @param pretty true — с отступами, false — компактно (меньше размер, нужно для сравнения). */
     public JsonCatalogSerializer(boolean pretty) {
         this.pretty = pretty;
     }

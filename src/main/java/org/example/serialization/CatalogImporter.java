@@ -7,10 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 
-/**
- * Строит B-дерево из прочитанных данных. Дубликаты артикулов пропускаются и попадают в список ошибок,
- * как и при загрузке CSV. Не зависит от JavaFX, поэтому проверяется обычными JUnit-тестами.
- */
+
 public final class CatalogImporter {
 
     /** Слушатель прогресса; вернув false, прерывает построение. */

@@ -3,7 +3,6 @@ package org.example.serialization;
 import java.util.List;
 import java.util.Locale;
 
-/** Реестр доступных форматов. GUI строит по нему фильтры FileChooser. */
 public final class Serializers {
 
     private static final List<Serializer<CatalogData>> ALL = List.of(

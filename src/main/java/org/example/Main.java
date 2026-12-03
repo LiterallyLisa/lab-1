@@ -3,32 +3,36 @@ package org.example;
 import javafx.application.Application;
 import javafx.stage.Stage;
 import org.example.gui.MainView;
-import org.example.structure.Benchmark;
-import org.example.structure.ConcurrencyDemo;
+import org.example.service.ProductService;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.context.ConfigurableApplicationContext;
 
+/** JavaFX-клиент и Spring Boot REST-сервер работают в одном процессе. */
 public class Main extends Application {
+
+    private ConfigurableApplicationContext spring;
+
+    @Override
+    public void init() {
+        spring = new SpringApplicationBuilder(ServerApp.class)
+                .run(getParameters().getRaw().toArray(String[]::new));
+    }
 
     @Override
     public void start(Stage stage) {
-        MainView view = new MainView(stage);
+        ProductService productService = spring.getBean(ProductService.class);
+        MainView view = new MainView(stage, productService);
         view.show();
     }
 
-    public static void main(String[] args) {
-        // 1. Сравнение с java.util
-        Benchmark.compare(1000, true);   // 1000, вставка по возрастанию
-        Benchmark.compare(1000, false);  // 1000, вставка в случайном порядке
-        Benchmark.compare(10000, true);
-        Benchmark.compare(10000, false);
-
-        // 2. Демонстрация concurrency
-        try {
-            ConcurrencyDemo.main(args);
-        } catch (InterruptedException e) {
-            e.printStackTrace();
+    @Override
+    public void stop() {
+        if (spring != null) {
+            spring.close();
         }
+    }
 
-        // 3. Запуск GUI
-        launch(args);
+    public static void main(String[] args) {
+        Launcher.main(args);
     }
 }

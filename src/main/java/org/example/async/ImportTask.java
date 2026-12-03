@@ -7,19 +7,13 @@ import org.example.serialization.CatalogImporter;
 
 import java.util.concurrent.CancellationException;
 
-/**
- * Вторая стадия импорта: миграция данных до текущей версии (если файл старый) и построение B-дерева.
- * Миграция — 0..10% прогресса, построение дерева — 10..100%.
- * Ошибки миграции выбрасываются как SerializationException (MIGRATION_FAILED) и показываются в GUI;
- * при отмене возвращается null, текущее дерево не трогается.
- */
+
 public class ImportTask extends Task<BuildResult> {
 
     private static final double MIGRATE_SHARE = 0.1;
 
     private final CatalogData data;
 
-    /** @param data данные в версии файла: либо текущей, либо более старой (тогда будут мигрированы) */
     public ImportTask(CatalogData data) {
         this.data = data;
     }

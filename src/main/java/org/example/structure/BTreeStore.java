@@ -153,6 +153,32 @@ public class BTreeStore<K extends Comparable<K>, T> implements EntityStore<K, T>
         return root;
     }
 
+    /**
+     * Создаёт структурную копию дерева для безопасного чтения и визуализации.
+     * Узлы копируются рекурсивно, значения T остаются общими ссылками: дерево их не изменяет.
+     */
+    public BTreeStore<K, T> copy() {
+        BTreeStore<K, T> copy = new BTreeStore<>(keyExtractor);
+        copy.root = copyNode(root);
+        copy.size = size;
+        return copy;
+    }
+
+    private BTreeNode<K, T> copyNode(BTreeNode<K, T> source) {
+        BTreeNode<K, T> target = new BTreeNode<>(source.isLeaf());
+        target.setKeyCount(source.getKeyCount());
+        for (int i = 0; i < source.getKeyCount(); i++) {
+            target.setKey(i, source.getKey(i));
+            target.setValue(i, source.getValue(i));
+        }
+        if (!source.isLeaf()) {
+            for (int i = 0; i <= source.getKeyCount(); i++) {
+                target.setChild(i, copyNode(source.getChild(i)));
+            }
+        }
+        return target;
+    }
+
     // ============================================================
     //                     ВСТАВКА
     // ============================================================

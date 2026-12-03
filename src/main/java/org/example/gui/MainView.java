@@ -1,5 +1,6 @@
 package org.example.gui;
 
+import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.concurrent.Task;
@@ -14,6 +15,7 @@ import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
+import org.example.service.ProductService;
 import org.example.async.BuildResult;
 import org.example.async.ExportTask;
 import org.example.async.GenerateTask;
@@ -41,33 +43,22 @@ import org.example.structure.TreeStats;
 import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 
-/**
- * Главное окно приложения «Каталог магазина».
- * Основное хранилище — BTreeStore (B-дерево порядка 4).
- * Долгие операции (загрузка, генерация, сохранение) идут в фоне через Task с прогрессом и отменой;
- * дерево строится в фоновом потоке и подменяется в GUI-потоке целиком, без общего доступа из двух потоков.
- */
+
 public class MainView {
 
-    /** Сколько сообщений об ошибках показывать в окне (остальные — «и ещё N»). */
     private static final int MAX_SHOWN_ERRORS = 200;
 
-    /** Максимум товаров за одну генерацию. */
     private static final int MAX_GENERATE = 500_000;
 
     private final Stage stage;
+    private final ProductService productService;
+    private final AutoCloseable changeSubscription;
 
-    /** Основное хранилище — B-дерево. */
-    private BTreeStore<Integer, Product> tree = newTree();
-
-    /** Список для отображения в таблице (только слой отображения). */
     private final ObservableList<Product> products = FXCollections.observableArrayList();
 
     private final TableView<Product> table = new TableView<>();
@@ -84,13 +75,35 @@ public class MainView {
     /** Окно визуализации; создаётся при первом показе и потом переиспользуется. */
     private TreeViewWindow treeWindow;
 
-    public MainView(Stage stage) {
+    public MainView(Stage stage, ProductService productService) {
         this.stage = stage;
+        this.productService = productService;
+        this.changeSubscription = productService.addChangeListener(event -> {
+            Runnable refresh = () -> {
+                refreshTable(null);
+                if (treeWindow != null && treeWindow.isShowing()) {
+                    treeWindow.update(productService.snapshotTree(), Set.of());
+                }
+                setStatus("Каталог обновлён: " + event.total() + " товаров");
+            };
+            if (Platform.isFxApplicationThread()) {
+                refresh.run();
+            } else {
+                Platform.runLater(refresh);
+            }
+        });
         buildUI();
+        refreshTable(null);
+        stage.setOnHidden(event -> closeChangeSubscription());
     }
 
-    private static BTreeStore<Integer, Product> newTree() {
-        return new BTreeStore<>(Product::getArticle);
+    private void closeChangeSubscription() {
+        try {
+            changeSubscription.close();
+        } catch (Exception ex) {
+            System.getLogger(MainView.class.getName()).log(System.Logger.Level.WARNING,
+                    "Не удалось снять подписку на изменения каталога", ex);
+        }
     }
 
     private void buildUI() {
@@ -176,13 +189,18 @@ public class MainView {
         Button showAllBtn = new Button("Показать все");
         showAllBtn.setOnAction(e -> {
             refreshTable(null);
-            setStatus("Показаны все товары: " + tree.size());
+            setStatus("Показаны все товары: " + productService.size());
+        });
+        Button refreshBtn = new Button("Обновить");
+        refreshBtn.setOnAction(e -> {
+            refreshTable(null);
+            setStatus("Обновлено. Всего товаров: " + productService.size());
         });
 
         HBox searchBar = new HBox(10,
                 new Label("Поиск по артикулу:"), findField, findBtn,
                 new Separator(javafx.geometry.Orientation.VERTICAL),
-                new Label("Диапазон артикулов:"), rangeFromField, rangeToField, rangeBtn, showAllBtn);
+                new Label("Диапазон артикулов:"), rangeFromField, rangeToField, rangeBtn, showAllBtn, refreshBtn);
         searchBar.setAlignment(Pos.CENTER_LEFT);
         searchBar.setPadding(new Insets(10));
 
@@ -208,7 +226,7 @@ public class MainView {
         editBtn.setOnAction(e -> onEdit());
         deleteBtn.setOnAction(e -> onDelete());
         statsBtn.setOnAction(e -> onShowStats());
-        showTreeBtn.setOnAction(e -> showTreeWindow(Set.of()));
+        showTreeBtn.setOnAction(e -> showTreeWindow(productService.snapshotTree(), Set.of()));
         generateBtn.setOnAction(e -> onGenerate());
 
         HBox buttons = new HBox(10,
@@ -239,16 +257,20 @@ public class MainView {
     // ============================================================
 
     /**
-     * Перезаполняет таблицу всеми товарами из дерева (в порядке возрастания артикула).
+     * Перезаполняет таблицу товарами из общего сервиса (в порядке возрастания артикула).
      * @param toSelect товар, который нужно выделить и показать (может быть null)
      */
     private void refreshTable(Product toSelect) {
-        List<Product> all = new ArrayList<>(tree.size());
-        tree.forEach(all::add);
+        List<Product> all = productService.findAll();
         products.setAll(all);
         if (toSelect != null) {
-            table.getSelectionModel().select(toSelect);
-            table.scrollTo(toSelect);
+            Product current = all.stream()
+                    .filter(p -> p.getArticle() == toSelect.getArticle())
+                    .findFirst().orElse(null);
+            if (current != null) {
+                table.getSelectionModel().select(current);
+                table.scrollTo(current);
+            }
         }
     }
 
@@ -263,23 +285,18 @@ public class MainView {
         deleteBtn.setDisable(selected == null);
     }
 
-    private static Set<BTreeNode<?, ?>> newVisitedSet() {
-        // Узлы сравниваем по ссылке, а не по equals
-        return Collections.newSetFromMap(new IdentityHashMap<>());
-    }
-
     /** Открывает окно визуализации (или выводит его вперёд) и рисует дерево. */
-    private void showTreeWindow(Set<BTreeNode<?, ?>> highlighted) {
+    private void showTreeWindow(BTreeStore<Integer, Product> snapshot, Set<BTreeNode<?, ?>> highlighted) {
         if (treeWindow == null) {
             treeWindow = new TreeViewWindow(stage);
         }
-        treeWindow.show(tree, highlighted);
+        treeWindow.show(snapshot, highlighted);
     }
 
-    /** Перерисовывает окно визуализации после операции, если оно открыто. */
-    private void updateTreeView(Set<BTreeNode<?, ?>> highlighted) {
+    /** Перерисовывает окно визуализации снимком общего хранилища. */
+    private void updateTreeView(BTreeStore<Integer, Product> snapshot, Set<BTreeNode<?, ?>> highlighted) {
         if (treeWindow != null && treeWindow.isShowing()) {
-            treeWindow.update(tree, highlighted);
+            treeWindow.update(snapshot, highlighted);
         }
     }
 
@@ -291,8 +308,9 @@ public class MainView {
         Integer key = parseInt(findField.getText(), "Артикул");
         if (key == null) return;
 
-        Set<BTreeNode<?, ?>> visited = newVisitedSet();
-        Product found = tree.findByKey(key, visited::add);
+        ProductService.TreeSearchResult search = productService.findWithPath(key);
+        Product found = search.product();
+        Set<BTreeNode<?, ?>> visited = new java.util.HashSet<>(search.visited());
 
         if (found != null) {
             refreshTable(found);
@@ -301,7 +319,7 @@ public class MainView {
             table.getSelectionModel().clearSelection();
             setStatus("Артикул " + key + " не найден. Просмотрено узлов: " + visited.size());
         }
-        showTreeWindow(visited);   // подсветка пути поиска
+        showTreeWindow(search.tree(), visited);   // подсветка пути поиска на согласованном снимке
     }
 
     // ============================================================
@@ -320,7 +338,7 @@ public class MainView {
 
         List<Product> found = new ArrayList<>();
         long start = System.nanoTime();
-        tree.forEachInRange(from, to, found::add);
+        found.addAll(productService.findInRange(from, to));
         long micros = (System.nanoTime() - start) / 1_000;
 
         products.setAll(found);
@@ -348,18 +366,16 @@ public class MainView {
         if (result.isEmpty()) return;
 
         Product product = result.get();
-        Set<BTreeNode<?, ?>> visited = newVisitedSet();
         try {
-            tree.add(product, visited::add);
-        } catch (IllegalArgumentException duplicate) {
-            showError("Дубликат артикула",
-                    "Товар с артикулом " + product.getArticle() + " уже существует.");
+            productService.add(product);
+        } catch (org.example.exception.DuplicateProductException duplicate) {
+            showError("Дубликат артикула", duplicate.getMessage());
             return;
         }
         refreshTable(product);
-        updateTreeView(visited);
-        setStatus("Добавлен: " + product.getName() + ". Всего: " + tree.size()
-                + ". Просмотрено узлов: " + visited.size());
+        ProductService.TreeSearchResult path = productService.findWithPath(product.getArticle());
+        updateTreeView(path.tree(), new java.util.HashSet<>(path.visited()));
+        setStatus("Добавлен: " + product.getName() + ". Всего: " + productService.size());
     }
 
     // ============================================================
@@ -382,18 +398,20 @@ public class MainView {
         Product updated = result.get();
         int oldKey = selected.getArticle();
 
-        // Если пользователь сменил артикул на уже занятый — отказываем, ничего не трогая
-        if (updated.getArticle() != oldKey && tree.findByKey(updated.getArticle()) != null) {
-            showError("Дубликат артикула",
-                    "Товар с артикулом " + updated.getArticle() + " уже существует. Изменения не применены.");
+        try {
+            productService.update(oldKey, updated);
+        } catch (org.example.exception.DuplicateProductException | org.example.exception.NotEditableProductException ex) {
+            showError("Не удалось изменить товар", ex.getMessage());
+            return;
+        } catch (org.example.exception.ProductNotFoundException ex) {
+            showError("Товар не найден", ex.getMessage());
+            refreshTable(null);
             return;
         }
 
-        Set<BTreeNode<?, ?>> visited = newVisitedSet();
-        tree.removeByKey(oldKey);
-        tree.add(updated, visited::add);
         refreshTable(updated);
-        updateTreeView(visited);
+        ProductService.TreeSearchResult path = productService.findWithPath(updated.getArticle());
+        updateTreeView(path.tree(), new java.util.HashSet<>(path.visited()));
         setStatus("Изменён: " + updated.getName());
     }
 
@@ -414,13 +432,14 @@ public class MainView {
 
         Optional<ButtonType> answer = confirm.showAndWait();
         if (answer.isPresent() && answer.get() == ButtonType.OK) {
-            boolean removed = tree.removeByKey(selected.getArticle());
-            if (removed) {
+            try {
+                productService.delete(selected.getArticle());
                 refreshTable(null);
-                updateTreeView(Set.of());
-                setStatus("Удалён: " + selected.getName() + ". Всего: " + tree.size());
-            } else {
-                showError("Ошибка", "Не удалось удалить товар.");
+                updateTreeView(productService.snapshotTree(), Set.of());
+                setStatus("Удалён: " + selected.getName() + ". Всего: " + productService.size());
+            } catch (org.example.exception.ProductNotFoundException ex) {
+                showError("Товар не найден", ex.getMessage());
+                refreshTable(null);
             }
         }
     }
@@ -430,7 +449,7 @@ public class MainView {
     // ============================================================
 
     private void onShowStats() {
-        TreeStats stats = tree.getStats();
+        TreeStats stats = productService.getStats();
         StringBuilder message = new StringBuilder(String.format(
                 "Статистика B-дерева:%n" +
                         "  Всего узлов: %d%n" +
@@ -491,13 +510,12 @@ public class MainView {
         }
 
         final int generated = count;
-        GenerateTask task = new GenerateTask(tree, new DataGenerator(System.nanoTime()), generated);
+        GenerateTask task = new GenerateTask(productService.snapshotTree(), new DataGenerator(System.nanoTime()), generated);
         runTask(task, "Генерация данных", true, result -> {
-            tree = result.getTree();
+            productService.replaceTree(result.getTree());
             refreshTable(null);
-            updateTreeView(Set.of());
             setStatus("Сгенерировано: " + generated + " товаров за " + result.getElapsedMillis()
-                    + " мс. Всего: " + tree.size());
+                    + " мс. Всего: " + productService.size());
         });
     }
 
@@ -524,11 +542,10 @@ public class MainView {
 
     /** Подменяет дерево уже готовым (оно построено в фоне) и показывает итог. */
     private void applyLoadResult(BuildResult result, String source) {
-        tree = result.getTree();
+        productService.replaceTree(result.getTree());
         refreshTable(null);
-        updateTreeView(Set.of());
 
-        String summary = source + ": загружено " + tree.size() + " товаров за "
+        String summary = source + ": загружено " + productService.size() + " товаров за "
                 + result.getElapsedMillis() + " мс";
         if (result.getErrors().isEmpty()) {
             setStatus(summary);
@@ -555,8 +572,7 @@ public class MainView {
         if (file == null) return;
 
         // Снимок данных делаем в GUI-потоке, а запись на диск — в фоне
-        List<Product> snapshot = new ArrayList<>(tree.size());
-        tree.forEach(snapshot::add);
+        List<Product> snapshot = productService.findAll();
 
         Task<Integer> task = new Task<>() {
             @Override
@@ -577,8 +593,7 @@ public class MainView {
 
     private void onExport() {
         // Снимок делаем в GUI-потоке, запись на диск — в фоне
-        List<Product> snapshot = new ArrayList<>(tree.size());
-        tree.forEach(snapshot::add);
+        List<Product> snapshot = productService.findAll();
 
         // 1. В какой версии формата сохранять (по умолчанию — текущая)
         Integer version = askExportVersion();
@@ -696,7 +711,6 @@ public class MainView {
                 data -> onFileRead(data, fileName));
     }
 
-    /** Стадия 2: старый файл — спросить про миграцию; затем миграция и построение дерева в фоне. */
     private void onFileRead(CatalogData data, String fileName) {
         if (data.needsMigration() && !confirmMigration(data.schemaVersion(), fileName)) {
             setStatus("Импорт отменён: файл версии " + data.schemaVersion() + " не мигрирован, данные не изменены");
@@ -707,7 +721,6 @@ public class MainView {
                 result -> applyLoadResult(result, fileName));
     }
 
-    /** Диалог «Файл версии N. Мигрировать до M?». true — пользователь согласен мигрировать. */
     private boolean confirmMigration(int fileVersion, String fileName) {
         StringBuilder text = new StringBuilder("Файл «" + fileName + "» создан в старой версии формата.\n\n"
                 + "Цепочка миграции: " + Migrations.describePath(fileVersion, CatalogData.CURRENT_VERSION)
@@ -753,12 +766,6 @@ public class MainView {
     //                    ФОНОВЫЕ ЗАДАЧИ
     // ============================================================
 
-    /**
-     * Показывает модальный диалог с прогрессом и запускает Task в фоне.
-     *
-     * @param cancellable можно ли отменить задачу (кнопка «Отмена» и закрытие окна)
-     * @param onSuccess   вызывается в GUI-потоке с результатом, если задача завершилась успешно
-     */
     private <T> void runTask(Task<T> task, String title, boolean cancellable, Consumer<T> onSuccess) {
         ProgressBar progressBar = new ProgressBar();
         progressBar.progressProperty().bind(task.progressProperty());
