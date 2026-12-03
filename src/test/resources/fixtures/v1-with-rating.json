@@ -1,0 +1,20 @@
+{
+  "schema_version" : 1,
+  "products" : [ {
+    "type" : "BASE",
+    "article" : 1001,
+    "name" : "Стол письменный",
+    "category" : "Мебель",
+    "price" : 8999.0,
+    "stock" : 12,
+    "rating" : 4.5
+  }, {
+    "type" : "WARRANTY",
+    "article" : 1002,
+    "name" : "Ноутбук",
+    "category" : "Электроника",
+    "price" : 79999.99,
+    "stock" : 15,
+    "warrantyMonths" : 24
+  } ]
+}
