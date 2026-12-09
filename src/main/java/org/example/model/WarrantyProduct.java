@@ -2,6 +2,7 @@ package org.example.model;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 public class WarrantyProduct extends Product implements Editable {
 
@@ -10,6 +11,13 @@ public class WarrantyProduct extends Product implements Editable {
     public WarrantyProduct(int article, String name, String category,
                            double price, int stock, int warrantyMonths) {
         super(article, name, category, price, stock);
+        this.warrantyMonths = warrantyMonths;
+    }
+
+    public WarrantyProduct(int article, String name, String category,
+                           double price, int stock, int warrantyMonths,
+                           double rating, String note) {
+        super(article, name, category, price, stock, rating, note);
         this.warrantyMonths = warrantyMonths;
     }
 
@@ -43,8 +51,25 @@ public class WarrantyProduct extends Product implements Editable {
         if (warrantyMonths < 0) {
             errors.add("Срок гарантии не может быть отрицательным");
         }
+        if (Double.isNaN(getRating()) || getRating() < MIN_RATING || getRating() > MAX_RATING) {
+            errors.add("Рейтинг должен быть числом от " + MIN_RATING + " до " + MAX_RATING);
+        }
+        if (getNote().length() > MAX_NOTE_LENGTH) {
+            errors.add("Заметка не может быть длиннее " + MAX_NOTE_LENGTH + " символов");
+        }
 
         return errors;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        // super.equals уже проверяет getClass(), поэтому приведение безопасно
+        return super.equals(o) && warrantyMonths == ((WarrantyProduct) o).warrantyMonths;
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(super.hashCode(), warrantyMonths);
     }
 
     @Override
@@ -56,6 +81,8 @@ public class WarrantyProduct extends Product implements Editable {
                 ", price=" + getPrice() +
                 ", stock=" + getStock() +
                 ", warrantyMonths=" + warrantyMonths +
+                ", rating=" + getRating() +
+                ", note='" + getNote() + '\'' +
                 '}';
     }
 }
